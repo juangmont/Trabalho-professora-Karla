@@ -1,0 +1,575 @@
+## CÓDIGO
+/*
+ * SISTEMA DE CALCULADORA DE MATRIZES
+ *
+ * Operacoes: adicao, subtracao, multiplicacao e divisao matricial
+ * (A / B = A x B^-1), aplicadas sequencialmente, da esquerda para a
+ * direita, sobre 2 ou mais matrizes cadastradas na ordem informada.
+ *
+ * Organizacao do codigo (camadas):
+ *   1. Matriz (memoria)       -> criar, copiar e liberar
+ *   2. Entrada e validacao    -> leitura segura de inteiros e reais
+ *   3. Validacao matematica   -> compatibilidade de dimensoes
+ *   4. Operacoes              -> soma/subtracao, produto, inversa, divisao
+ *   5. Apresentacao           -> exibir matrizes, menu e mensagens de erro
+ *   6. Fluxo do sistema       -> cadastro, execucao e menu
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+#define MAX_MATRIZES   10
+#define MAX_DIMENSAO   10
+#define TAM_BUFFER     64
+#define EPSILON        1e-10    /* tolerancia relativa para pivo nulo */
+
+/* ------------------------- TIPOS DE DADOS ------------------------- */
+
+typedef struct {
+    int      linhas;
+    int      colunas;
+    double **dados;
+} Matriz;
+
+typedef enum {
+    OP_OK,
+    OP_DIMENSOES_DIFERENTES,   /* soma/subtracao */
+    OP_DIMENSOES_INCOMPATIVEIS,/* multiplicacao/divisao: colunas A != linhas B */
+    OP_DIVISOR_NAO_QUADRADA,
+    OP_DIVISOR_SINGULAR,
+    OP_RESULTADO_NAO_FINITO    /* overflow numerico (inf/nan) */
+} StatusOp;
+
+typedef struct {
+    StatusOp status;
+    int passo;                 /* etapa (1..n-1) em que ocorreu o erro */
+    int linhasA, colunasA;     /* operando esquerdo naquela etapa */
+    int linhasB, colunasB;     /* operando direito naquela etapa */
+} ErroOp;
+
+typedef struct {
+    Matriz *itens;
+    int     quantidade;
+} Colecao;
+
+/* ------------------------- PROTOTIPOS ------------------------- */
+
+/* 1. Matriz */
+Matriz criarMatriz(int linhas, int colunas);
+Matriz copiarMatriz(const Matriz *m);
+void   liberarMatriz(Matriz *m);
+void   liberarColecao(Colecao *c);
+
+/* 2. Entrada e validacao */
+void   lerLinha(const char *msg, char *dest, int tam);
+int    lerInteiroFaixa(const char *msg, int min, int max);
+double lerReal(const char *msg);
+void   lerMatriz(Matriz *m, int indice);
+
+/* 3. Validacao matematica */
+int mesmasDimensoes(const Matriz *a, const Matriz *b);
+int multiplicacaoPossivel(const Matriz *a, const Matriz *b);
+int ehQuadrada(const Matriz *m);
+int matrizFinita(const Matriz *m);
+
+/* 4. Operacoes */
+StatusOp somarSubtrair(const Matriz *a, const Matriz *b, int sinal, Matriz *r);
+StatusOp multiplicar(const Matriz *a, const Matriz *b, Matriz *r);
+StatusOp inverter(const Matriz *m, Matriz *inv);
+StatusOp dividir(const Matriz *a, const Matriz *b, Matriz *r);
+StatusOp aplicarOperacao(char op, const Matriz *a, const Matriz *b, Matriz *r);
+StatusOp calcularSequencia(char op, const Colecao *c, Matriz *resultado, ErroOp *erro);
+
+/* 5. Apresentacao */
+void exibirMatriz(const char *titulo, const Matriz *m);
+void exibirMatrizesCadastradas(const Colecao *c);
+void exibirMenu(void);
+void exibirErro(char op, const ErroOp *erro);
+const char *nomeOperacao(char op);
+char simboloOperacao(char op);
+
+/* 6. Fluxo do sistema */
+void cadastrarMatrizes(Colecao *c);
+void executarOperacao(char op, const Colecao *c);
+
+/* =================================================================
+ * 1. MATRIZ (gerenciamento de memoria)
+ * ================================================================= */
+
+Matriz criarMatriz(int linhas, int colunas)
+{
+    Matriz m;
+    m.linhas = linhas;
+    m.colunas = colunas;
+    m.dados = (double **)malloc((size_t)linhas * sizeof(double *));
+    if (m.dados == NULL) {
+        printf("[ERRO] Memoria insuficiente.\n");
+        exit(EXIT_FAILURE);
+    }
+    for (int i = 0; i < linhas; i++) {
+        m.dados[i] = (double *)calloc((size_t)colunas, sizeof(double));
+        if (m.dados[i] == NULL) {
+            printf("[ERRO] Memoria insuficiente.\n");
+            exit(EXIT_FAILURE);
+        }
+    }
+    return m;
+}
+
+Matriz copiarMatriz(const Matriz *m)
+{
+    Matriz c = criarMatriz(m->linhas, m->colunas);
+    for (int i = 0; i < m->linhas; i++)
+        for (int j = 0; j < m->colunas; j++)
+            c.dados[i][j] = m->dados[i][j];
+    return c;
+}
+
+void liberarMatriz(Matriz *m)
+{
+    if (m->dados == NULL) return;
+    for (int i = 0; i < m->linhas; i++)
+        free(m->dados[i]);
+    free(m->dados);
+    m->dados = NULL;
+    m->linhas = m->colunas = 0;
+}
+
+void liberarColecao(Colecao *c)
+{
+    for (int i = 0; i < c->quantidade; i++)
+        liberarMatriz(&c->itens[i]);
+    free(c->itens);
+    c->itens = NULL;
+    c->quantidade = 0;
+}
+
+/* =================================================================
+ * 2. ENTRADA E VALIDACAO
+ * ================================================================= */
+
+void lerLinha(const char *msg, char *dest, int tam)
+{
+    printf("%s", msg);
+    if (fgets(dest, tam, stdin) == NULL) {
+        printf("\n[!] Entrada encerrada. Finalizando o sistema.\n");
+        exit(EXIT_SUCCESS);          /* evita loop infinito em EOF */
+    }
+    size_t n = strlen(dest);
+    if (n > 0 && dest[n - 1] == '\n') {
+        dest[n - 1] = '\0';
+    } else {
+        int c;                       /* descarta excesso da linha */
+        while ((c = getchar()) != '\n' && c != EOF) { }
+    }
+}
+
+int lerInteiroFaixa(const char *msg, int min, int max)
+{
+    char buf[TAM_BUFFER];
+    char *fim;
+    long v;
+
+    for (;;) {
+        lerLinha(msg, buf, sizeof buf);
+        v = strtol(buf, &fim, 10);
+        if (fim == buf) {
+            printf("  [!] Digite um numero inteiro.\n");
+            continue;
+        }
+        while (*fim == ' ') fim++;
+        if (*fim != '\0') {
+            printf("  [!] Digite apenas numeros inteiros.\n");
+            continue;
+        }
+        if (v < min || v > max) {
+            printf("  [!] Valor fora da faixa permitida (%d a %d).\n", min, max);
+            continue;
+        }
+        return (int)v;
+    }
+}
+
+double lerReal(const char *msg)
+{
+    char buf[TAM_BUFFER];
+    char *fim;
+    double v;
+
+    for (;;) {
+        lerLinha(msg, buf, sizeof buf);
+        v = strtod(buf, &fim);
+        if (fim == buf) {
+            printf("  [!] Digite um numero valido.\n");
+            continue;
+        }
+        while (*fim == ' ') fim++;
+        if (*fim != '\0') {
+            printf("  [!] Digite apenas um numero (use ponto como separador decimal).\n");
+            continue;
+        }
+        if (!isfinite(v)) {          /* rejeita nan, inf e overflow */
+            printf("  [!] Valor fora do intervalo numerico aceito.\n");
+            continue;
+        }
+        return v;
+    }
+}
+
+/* Solicita dimensoes e cada elemento da matriz (individualmente). */
+void lerMatriz(Matriz *m, int indice)
+{
+    char msg[TAM_BUFFER];
+    int linhas, colunas;
+
+    printf("\n--- MATRIZ %d ---\n", indice);
+    linhas  = lerInteiroFaixa("Quantidade de linhas: ",  1, MAX_DIMENSAO);
+    colunas = lerInteiroFaixa("Quantidade de colunas: ", 1, MAX_DIMENSAO);
+
+    *m = criarMatriz(linhas, colunas);
+    for (int i = 0; i < linhas; i++) {
+        for (int j = 0; j < colunas; j++) {
+            snprintf(msg, sizeof msg, "Elemento [%d][%d]: ", i + 1, j + 1);
+            m->dados[i][j] = lerReal(msg);
+        }
+    }
+}
+
+/* =================================================================
+ * 3. VALIDACAO MATEMATICA
+ * ================================================================= */
+
+int mesmasDimensoes(const Matriz *a, const Matriz *b)
+{
+    return a->linhas == b->linhas && a->colunas == b->colunas;
+}
+
+int multiplicacaoPossivel(const Matriz *a, const Matriz *b)
+{
+    return a->colunas == b->linhas;
+}
+
+int ehQuadrada(const Matriz *m)
+{
+    return m->linhas == m->colunas;
+}
+
+/* 1 se todos os elementos forem numeros finitos (sem inf/nan). */
+int matrizFinita(const Matriz *m)
+{
+    for (int i = 0; i < m->linhas; i++)
+        for (int j = 0; j < m->colunas; j++)
+            if (!isfinite(m->dados[i][j])) return 0;
+    return 1;
+}
+
+/* =================================================================
+ * 4. OPERACOES ENTRE MATRIZES
+ * ================================================================= */
+
+/* sinal = +1 (adicao) ou -1 (subtracao) */
+StatusOp somarSubtrair(const Matriz *a, const Matriz *b, int sinal, Matriz *r)
+{
+    if (!mesmasDimensoes(a, b))
+        return OP_DIMENSOES_DIFERENTES;
+
+    *r = criarMatriz(a->linhas, a->colunas);
+    for (int i = 0; i < a->linhas; i++)
+        for (int j = 0; j < a->colunas; j++)
+            r->dados[i][j] = a->dados[i][j] + sinal * b->dados[i][j];
+    return OP_OK;
+}
+
+StatusOp multiplicar(const Matriz *a, const Matriz *b, Matriz *r)
+{
+    if (!multiplicacaoPossivel(a, b))
+        return OP_DIMENSOES_INCOMPATIVEIS;
+
+    *r = criarMatriz(a->linhas, b->colunas);
+    for (int i = 0; i < a->linhas; i++)
+        for (int j = 0; j < b->colunas; j++) {
+            double soma = 0.0;
+            for (int k = 0; k < a->colunas; k++)
+                soma += a->dados[i][k] * b->dados[k][j];
+            r->dados[i][j] = soma;
+        }
+    return OP_OK;
+}
+
+/*
+ * Inversa por Gauss-Jordan com pivotamento parcial.
+ * Retorna OP_DIVISOR_SINGULAR se a matriz nao tiver inversa.
+ * Pre-condicao: matriz quadrada.
+ */
+StatusOp inverter(const Matriz *m, Matriz *inv)
+{
+    int n = m->linhas;
+    Matriz a = copiarMatriz(m);
+    Matriz id = criarMatriz(n, n);
+    double maior = 0.0;
+
+    for (int i = 0; i < n; i++) {
+        id.dados[i][i] = 1.0;
+        for (int j = 0; j < n; j++)
+            if (fabs(a.dados[i][j]) > maior) maior = fabs(a.dados[i][j]);
+    }
+    double limite = EPSILON * maior;   /* relativa a escala da matriz */
+
+    for (int col = 0; col < n; col++) {
+        /* escolhe o maior pivo da coluna (a partir da diagonal) */
+        int p = col;
+        for (int i = col + 1; i < n; i++)
+            if (fabs(a.dados[i][col]) > fabs(a.dados[p][col])) p = i;
+
+        if (fabs(a.dados[p][col]) <= limite) {      /* matriz singular */
+            liberarMatriz(&a);
+            liberarMatriz(&id);
+            return OP_DIVISOR_SINGULAR;
+        }
+
+        double *tmp = a.dados[col]; a.dados[col] = a.dados[p]; a.dados[p] = tmp;
+        tmp = id.dados[col]; id.dados[col] = id.dados[p]; id.dados[p] = tmp;
+
+        double pivo = a.dados[col][col];
+        for (int j = 0; j < n; j++) {
+            a.dados[col][j]  /= pivo;
+            id.dados[col][j] /= pivo;
+        }
+        for (int i = 0; i < n; i++) {
+            if (i == col) continue;
+            double f = a.dados[i][col];
+            for (int j = 0; j < n; j++) {
+                a.dados[i][j]  -= f * a.dados[col][j];
+                id.dados[i][j] -= f * id.dados[col][j];
+            }
+        }
+    }
+
+    liberarMatriz(&a);
+    *inv = id;
+    return OP_OK;
+}
+
+/* A / B = A x B^-1 */
+StatusOp dividir(const Matriz *a, const Matriz *b, Matriz *r)
+{
+    Matriz inv;
+    StatusOp st;
+
+    if (!ehQuadrada(b))
+        return OP_DIVISOR_NAO_QUADRADA;
+    if (!multiplicacaoPossivel(a, b))
+        return OP_DIMENSOES_INCOMPATIVEIS;
+
+    st = inverter(b, &inv);
+    if (st != OP_OK)
+        return st;
+
+    st = multiplicar(a, &inv, r);
+    liberarMatriz(&inv);
+    return st;
+}
+
+/* Despacha a operacao binaria escolhida no menu ('+', '-', '*', '/'). */
+StatusOp aplicarOperacao(char op, const Matriz *a, const Matriz *b, Matriz *r)
+{
+    switch (op) {
+        case '+': return somarSubtrair(a, b, +1, r);
+        case '-': return somarSubtrair(a, b, -1, r);
+        case '*': return multiplicar(a, b, r);
+        default:  return dividir(a, b, r);
+    }
+}
+
+/*
+ * Aplica a operacao sequencialmente, da esquerda para a direita:
+ * ((M1 op M2) op M3) op ... Em caso de erro, preenche 'erro' com a etapa
+ * e as dimensoes envolvidas.
+ */
+StatusOp calcularSequencia(char op, const Colecao *c, Matriz *resultado, ErroOp *erro)
+{
+    Matriz acumulado = copiarMatriz(&c->itens[0]);
+
+    for (int i = 1; i < c->quantidade; i++) {
+        Matriz proximo;
+        StatusOp st = aplicarOperacao(op, &acumulado, &c->itens[i], &proximo);
+
+        if (st == OP_OK && !matrizFinita(&proximo)) {   /* overflow */
+            liberarMatriz(&proximo);
+            st = OP_RESULTADO_NAO_FINITO;
+        }
+
+        if (st != OP_OK) {
+            erro->status   = st;
+            erro->passo    = i;
+            erro->linhasA  = acumulado.linhas;
+            erro->colunasA = acumulado.colunas;
+            erro->linhasB  = c->itens[i].linhas;
+            erro->colunasB = c->itens[i].colunas;
+            liberarMatriz(&acumulado);
+            return st;
+        }
+        liberarMatriz(&acumulado);
+        acumulado = proximo;
+    }
+
+    *resultado = acumulado;
+    return OP_OK;
+}
+
+/* =================================================================
+ * 5. APRESENTACAO (somente impressao)
+ * ================================================================= */
+
+void exibirMatriz(const char *titulo, const Matriz *m)
+{
+    printf("\n%s (%dx%d):\n", titulo, m->linhas, m->colunas);
+    for (int i = 0; i < m->linhas; i++) {
+        printf("  | ");
+        for (int j = 0; j < m->colunas; j++) {
+            double v = m->dados[i][j];
+            if (fabs(v) < 0.00005) v = 0.0;     /* evita "-0.0000" */
+            printf("%11.4f ", v);
+        }
+        printf("|\n");
+    }
+}
+
+void exibirMatrizesCadastradas(const Colecao *c)
+{
+    char titulo[TAM_BUFFER];
+
+    for (int i = 0; i < c->quantidade; i++) {
+        snprintf(titulo, sizeof titulo, "Matriz %d", i + 1);
+        exibirMatriz(titulo, &c->itens[i]);
+    }
+}
+
+const char *nomeOperacao(char op)
+{
+    switch (op) {
+        case '+': return "ADICAO";
+        case '-': return "SUBTRACAO";
+        case '*': return "MULTIPLICACAO";
+        default:  return "DIVISAO";
+    }
+}
+
+char simboloOperacao(char op)
+{
+    return op;
+}
+
+void exibirMenu(void)
+{
+    printf("\n************ CALCULADORA DE MATRIZES ************\n");
+    printf(" 1 - Adicao\n");
+    printf(" 2 - Subtracao\n");
+    printf(" 3 - Multiplicacao\n");
+    printf(" 4 - Divisao matricial (A x B^-1)\n");
+    printf(" 5 - Exibir matrizes cadastradas\n");
+    printf(" 6 - Cadastrar novas matrizes\n");
+    printf(" 0 - Encerrar\n");
+    printf("*************************************************\n");
+}
+
+void exibirErro(char op, const ErroOp *e)
+{
+    char ladoEsq[TAM_BUFFER];
+
+    if (e->passo == 1)
+        snprintf(ladoEsq, sizeof ladoEsq, "Matriz 1");
+    else
+        snprintf(ladoEsq, sizeof ladoEsq, "resultado parcial");
+
+    printf("\n[!] OPERACAO NAO REALIZADA (etapa %d: %s %c Matriz %d)\n",
+           e->passo, ladoEsq, simboloOperacao(op), e->passo + 1);
+    printf("    Dimensoes: %dx%d e %dx%d.\n", e->linhasA, e->colunasA, e->linhasB, e->colunasB);
+
+    switch (e->status) {
+        case OP_DIMENSOES_DIFERENTES:
+            printf("    Motivo: adicao e subtracao exigem matrizes com as mesmas dimensoes.\n");
+            break;
+        case OP_DIMENSOES_INCOMPATIVEIS:
+            printf("    Motivo: o numero de colunas do primeiro operando (%d) deve ser igual "
+                   "ao numero de linhas do segundo (%d).\n", e->colunasA, e->linhasB);
+            break;
+        case OP_DIVISOR_NAO_QUADRADA:
+            printf("    Motivo: a matriz divisora precisa ser quadrada para ter inversa.\n");
+            break;
+        case OP_DIVISOR_SINGULAR:
+            printf("    Motivo: a matriz divisora e singular (determinante nulo) e nao possui inversa.\n");
+            break;
+        case OP_RESULTADO_NAO_FINITO:
+            printf("    Motivo: o resultado excede a capacidade numerica (overflow).\n");
+            break;
+        default:
+            break;
+    }
+}
+
+/* =================================================================
+ * 6. FLUXO DO SISTEMA
+ * ================================================================= */
+
+void cadastrarMatrizes(Colecao *c)
+{
+    liberarColecao(c);              /* descarta cadastro anterior, se houver */
+
+    printf("\n=== CADASTRO DE MATRIZES ===\n");
+    c->quantidade = lerInteiroFaixa("Quantidade de matrizes (minimo 2): ", 2, MAX_MATRIZES);
+    c->itens = (Matriz *)calloc((size_t)c->quantidade, sizeof(Matriz));
+    if (c->itens == NULL) {
+        printf("[ERRO] Memoria insuficiente.\n");
+        exit(EXIT_FAILURE);
+    }
+
+    for (int i = 0; i < c->quantidade; i++)
+        lerMatriz(&c->itens[i], i + 1);
+
+    printf("\nCadastro concluido: %d matrizes armazenadas.\n", c->quantidade);
+}
+
+void executarOperacao(char op, const Colecao *c)
+{
+    Matriz resultado;
+    ErroOp erro;
+    char titulo[TAM_BUFFER];
+
+    snprintf(titulo, sizeof titulo, "RESULTADO DA %s", nomeOperacao(op));
+
+    if (calcularSequencia(op, c, &resultado, &erro) == OP_OK) {
+        exibirMatriz(titulo, &resultado);
+        liberarMatriz(&resultado);
+    } else {
+        exibirErro(op, &erro);
+    }
+}
+
+int main(void)
+{
+    Colecao colecao = { NULL, 0 };
+    int opcao;
+
+    cadastrarMatrizes(&colecao);
+
+    do {
+        exibirMenu();
+        opcao = lerInteiroFaixa("Opcao: ", 0, 6);
+
+        switch (opcao) {
+            case 1: executarOperacao('+', &colecao);   break;
+            case 2: executarOperacao('-', &colecao);   break;
+            case 3: executarOperacao('*', &colecao);   break;
+            case 4: executarOperacao('/', &colecao);   break;
+            case 5: exibirMatrizesCadastradas(&colecao); break;
+            case 6: cadastrarMatrizes(&colecao);       break;
+            case 0: printf("\nSistema encerrado.\n");  break;
+        }
+    } while (opcao != 0);
+
+    liberarColecao(&colecao);
+    return 0;
+}
