@@ -3,10 +3,6 @@ Calculadora de Matrizes em C
 
 Cadastra duas ou mais matrizes e executa adição, subtração, multiplicação e divisão matricial (A / B = A × B⁻¹), sempre da esquerda para a direita: M1 op M2 op M3 = (M1 op M2) op M3.
 
-Compilar e executar
-bash
-gcc -Wall -Wextra -pedantic -std=c99 -o calc calculadora_matrizes.c -lm
-./calc
 Uso
 
 Informe a quantidade de matrizes (2 a 10), depois linhas, colunas (1 a 10) e cada elemento (use ponto decimal). No menu, escolha a operação (1 a 4), exiba as matrizes (5), recadastre (6) ou encerre (0).
